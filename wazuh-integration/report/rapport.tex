@@ -1,0 +1,125 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[french]{babel}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{graphicx,xcolor,listings,tikz}
+\usepackage[hidelinks]{hyperref}
+\usetikzlibrary{positioning}
+\lstset{basicstyle=\ttfamily\footnotesize,breaklines=true,frame=single,columns=fullflexible}
+\newcommand{\capture}[2]{\begin{figure}[htbp]\centering
+\IfFileExists{captures/#1}{\includegraphics[width=\linewidth]{captures/#1}}%
+{\fbox{\parbox[c][3cm][c]{0.9\linewidth}{\centering Capture \`a ajouter : \texttt{captures/\detokenize{#1}}}}}
+\caption{#2}\end{figure}}
+\title{D\'etection des \'ev\'enements de s\'ecurit\'e cloud\\\large CloudGuard-ML -- Int\'egration Wazuh (membre 4)}
+\author{Zineb Chaachoui -- ENSAM Casablanca, fili\`ere Cybers\'ecurit\'e et Cloud Computing, 2\textsuperscript{e} ann\'ee}
+\date{2026--2027}
+\begin{document}\maketitle\tableofcontents
+
+\section{Contexte et risque}
+Le service supervis\'e est un stockage objet cloud (Amazon S3) contenant des documents synth\'etiques.
+Des identit\'es (r\^oles IAM simul\'es, cinq au total) lisent et modifient des objets dans des \emph{buckets}
+m\'etier. Les activit\'es l\'egitimes sont la consultation (\emph{review}), l'acc\`es group\'e (\emph{batch}) et la
+modification (\emph{edit}). Les activit\'es inhabituelles simul\'ees sont la lecture large, la lecture r\'ep\'et\'ee et
+la modification large. Cons\'equences possibles : fuite de donn\'ees, alt\'eration de documents, co\^uts.
+Les deux classes se recouvrent volontairement : des activit\'es l\'egitimes peuvent provoquer des fausses alertes.
+Une \'etiquette \og inhabituel \fg{} d\'esigne un sc\'enario g\'en\'er\'e, pas une attaque av\'er\'ee.
+
+\section{Travail de l'\'equipe et p\'erim\`etre}
+L'infrastructure (Wazuh 4.14.12 sous Docker) vient du membre 1, les donn\'ees du membre 2, le mod\`ele du
+membre 3. Ma partie : collecte, r\`egles de r\'ef\'erence, injection des pr\'edictions, tra\c{c}abilit\'e,
+tableau de bord et export. L'\'evaluation Streamlit n'est pas couverte par ce rapport.
+
+\section{Architecture}
+\begin{center}\begin{tikzpicture}[every node/.style={draw,rounded corners,align=center,font=\small,minimum width=4.6cm},node distance=6mm]
+\node (a) {\'Ev\'enements CloudTrail assainis (M2)};
+\node (b) [below=of a] {Rejeu : fichiers JSONL surveill\'es};
+\node (c) [below=of b] {Wazuh Manager : d\'ecodeur JSON, r\`egles};
+\node (d) [below=of c] {Indexer et Dashboard};
+\node (e) [right=14mm of b] {Fen\^etres de 5 min\\(7 variables)};
+\node (f) [below=of e] {Mod\`ele M3 (seuil 0,25)\\pr\'edictions JSONL};
+\draw[->] (a)--(b); \draw[->] (b)--(c); \draw[->] (c)--(d);
+\draw[->] (a)-|(e); \draw[->] (e)--(f); \draw[->] (e)--(c); \draw[->] (f)--(c);
+\end{tikzpicture}\end{center}
+
+\section{Donn\'ees}
+AWS Pilot Dataset v1 : 340 fen\^etres de cinq minutes (235 entra\^inement, 50 validation, 55 test),
+d\'ecoupage chronologique. Variables : \texttt{requests}, \texttt{distinct\_objects}, \texttt{max\_repeats},
+\texttt{reads}, \texttt{writes}, \texttt{known\_bytes}, \texttt{missing\_bytes}.
+Pour le d\'eveloppement, M2 fournit 2010 \'ev\'enements au format CloudTrail et la correspondance
+\'ev\'enement--fen\^etre. Leurs identifiants et dates sont \textbf{fictifs} : il ne s'agit pas des journaux
+d'origine ni d'une int\'egration native AWS--Wazuh. Les \'ev\'enements du test ne sont pas publi\'es :
+les fen\^etres de test sont rejou\'ees \`a partir de leurs variables.
+
+\section{Collecte}
+Le Manager surveille les fichiers JSONL avec \texttt{log\_format json}. L'option \texttt{logall\_json} et le
+module \texttt{archives} de Filebeat conservent aussi les \'ev\'enements sans alerte.
+\begin{lstlisting}[language=XML]
+<localfile>
+  <log_format>json</log_format>
+  <location>/var/log/cloudguard/cloudtrail-events.jsonl</location>
+</localfile>
+\end{lstlisting}
+
+\section{R\`egles de d\'etection}
+\begin{center}\begin{tabular}{llr}\hline
+R\`egle & Condition (par fen\^etre) & Niveau\\\hline
+100104 & \texttt{distinct\_objects} $\geq 5$ (r\'ef\'erence AWS) & 7\\
+100111 & \texttt{prediction} = \texttt{suspicious} (ML) & 10\\
+100101--100103 & \'echecs, lectures, octets (variante MinIO, hors \'evaluation AWS) & 7--8\\\hline
+\end{tabular}\end{center}
+Le seuil de 100104 a \'et\'e choisi sur l'entra\^inement. La configuration enrichie alerte si la r\`egle de
+r\'ef\'erence \textbf{ou} la r\`egle ML se d\'eclenche ; les alertes sont compt\'ees une fois par \texttt{window\_id}.
+Cons\'equence : le ML peut r\'eduire les cas manqu\'es, mais ne peut pas supprimer de fausses alertes.
+
+\section{Int\'egration du mod\`ele}
+Gradient Boosting (50 arbres, taux 0,05, profondeur 2), seuil fig\'e \`a 0,25 sur la validation.
+\texttt{send\_predictions.py} charge le pipeline, calcule le score et \'ecrit une ligne JSON par fen\^etre avec
+\texttt{timestamp}, \texttt{window\_id}, \texttt{model\_version}, \texttt{risk\_score} et \texttt{prediction}.
+Wazuh ne compare pas de nombres d\'ecimaux : le seuil est appliqu\'e en Python et la r\`egle lit la classe.
+
+\section{V\'erifications et r\'esultats}
+\subsection{Calcul de contr\^ole en Python (hors Wazuh)}
+\begin{center}\begin{tabular}{lrrrrr}\hline
+Validation (50 fen\^etres) & D\'etect\'es & Manqu\'es & Fausses alertes & Pr\'ecision & Rappel\\\hline
+R\`egle seule & 5 & 7 & 8 & 0,38 & 0,42\\
+ML seul & 7 & 5 & 3 & 0,70 & 0,58\\
+R\`egle OU ML & 7 & 5 & 9 & 0,44 & 0,58\\\hline
+\end{tabular}\end{center}
+Sur la validation, l'enrichissement r\'ecup\`ere deux cas manqu\'es au prix d'une fausse alerte de plus.
+La validation a servi \`a choisir le mod\`ele et le seuil : ces valeurs sont optimistes pour le ML et ne
+constituent pas l'\'evaluation finale. Sur les 55 fen\^etres de test, sans labels publics : 14 alertes par
+la r\`egle, 16 par le ML, 17 par la configuration enrichie.
+
+Le regroupement des \'ev\'enements reproduit les variables des 285 fen\^etres de d\'eveloppement sans \'ecart,
+et le script d'inf\'erence reproduit les 55 pr\'edictions de test de M3.
+
+\IfFileExists{results/resultats.tex}{\input{results/resultats.tex}}{\subsection{R\'esultats mesur\'es dans Wazuh}
+\textbf{Non encore ex\'ecut\'e} : lancer \texttt{run\_all.sh}, puis ajouter le dossier \texttt{results/}.}
+
+\section{Tra\c{c}abilit\'e et cas de test}
+Une alerte porte \texttt{data.window\_id}. L'\'ev\'enement de fen\^etre archiv\'e liste \texttt{data.event\_ids} ;
+chacun se retrouve par \texttt{data.eventID}. Un cas positif et un cas n\'egatif de la r\`egle ML sont extraits
+des journaux du Manager.
+\IfFileExists{results/trace.txt}{\lstinputlisting{results/trace.txt}}{\par\textbf{Trace \`a produire par} \texttt{run\_all.sh}.}
+
+\section{Tableau de bord}
+Il montre l'\'evolution par tranche de dix minutes (heure d'origine fictive), les op\'erations, les comptes,
+les buckets et les alertes. La dispersion des objets par fen\^etre motive les variables
+\texttt{distinct\_objects} et \texttt{max\_repeats}, et l'unit\'e d'analyse \og compte, cinq minutes \fg{}.
+\capture{dashboard.png}{Tableau de bord CloudGuard}
+\capture{alerte_ml.png}{Alerte ML (r\`egle 100111) dans Wazuh}
+\capture{evenements.png}{\'Ev\'enements d'origine d'une fen\^etre alert\'ee}
+
+\section{Limites}
+Petit jeu de laboratoire, activit\'es synth\'etiques, cinq identit\'es pr\'esentes dans tous les d\'ecoupages ;
+\'ev\'enements de d\'eveloppement \`a identifiants fictifs ; rejeu local et non collecte native ; pas
+d'\'ev\'enements bruts pour le test ; m\'etriques de test d\'ependantes des labels priv\'es. Les conclusions ne
+valent que pour les sc\'enarios test\'es.
+
+\section{Reproduction}
+\begin{lstlisting}[language=bash]
+bash infrastructure/scripts/setup.sh      # premiere installation seulement
+bash wazuh-integration/run_all.sh
+\end{lstlisting}
+\end{document}

@@ -1,0 +1,23 @@
+<ossec_config>
+  <!-- CloudGuard M4 -->
+  <localfile>
+    <log_format>json</log_format>
+    <location>/var/log/cloudguard/minio-audit.jsonl</location>
+  </localfile>
+  <localfile>
+    <log_format>json</log_format>
+    <location>/var/log/cloudguard/windows.jsonl</location>
+  </localfile>
+  <localfile>
+    <log_format>json</log_format>
+    <location>/var/log/cloudguard/ml-predictions.jsonl</location>
+  </localfile>
+  <localfile>
+    <log_format>json</log_format>
+    <location>/var/log/cloudguard/aws-events.jsonl</location>
+  </localfile>
+  <localfile>
+    <log_format>json</log_format>
+    <location>/var/log/cloudguard/cloudtrail-events.jsonl</location>
+  </localfile>
+</ossec_config>

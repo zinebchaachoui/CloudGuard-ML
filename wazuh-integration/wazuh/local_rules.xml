@@ -1,0 +1,56 @@
+<!-- CloudGuard ML : regles du membre 4. Seuils fixes sur les 43 fenetres pilot01 (developpement). -->
+<group name="cloudguard,">
+
+  <!-- Base : synthese d'une fenetre de 5 minutes (aucun score, aucun label) -->
+  <rule id="100100" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="event_type">^cloudguard_window$</field>
+    <description>CloudGuard : fenetre analysee</description>
+  </rule>
+
+  <!-- Reference B1 : au moins 3 echecs d'acces -->
+  <rule id="100101" level="8">
+    <if_sid>100100</if_sid>
+    <field name="failed_requests" type="pcre2">^([3-9]|[1-9]\d+)$</field>
+    <description>CloudGuard baseline B1 : $(failed_requests) acces refuses, compte $(account), fenetre $(window_id)</description>
+    <group>cloudguard_baseline,</group>
+  </rule>
+
+  <!-- Reference B2 : au moins 10 lectures (GetObject) -->
+  <rule id="100102" level="7">
+    <if_sid>100100</if_sid>
+    <field name="get_count" type="pcre2">^[1-9]\d+$</field>
+    <description>CloudGuard baseline B2 : $(get_count) lectures, compte $(account), fenetre $(window_id)</description>
+    <group>cloudguard_baseline,</group>
+  </rule>
+
+  <!-- Reference B3 : au moins 10 000 000 octets telecharges -->
+  <rule id="100103" level="7">
+    <if_sid>100100</if_sid>
+    <field name="bytes_downloaded" type="pcre2">^[1-9]\d{7,}$</field>
+    <description>CloudGuard baseline B3 : $(bytes_downloaded) octets, compte $(account), fenetre $(window_id)</description>
+    <group>cloudguard_baseline,</group>
+  </rule>
+
+  <!-- Reference AWS A1 : au moins 5 objets differents (seuil choisi sur train.csv) -->
+  <rule id="100104" level="7">
+    <if_sid>100100</if_sid>
+    <field name="distinct_objects" type="pcre2">^([5-9]|[1-9]\d+)$</field>
+    <description>CloudGuard baseline A1 : $(distinct_objects) objets differents, fenetre $(window_id)</description>
+    <group>cloudguard_baseline,</group>
+  </rule>
+
+  <!-- ML : prediction produite par integration/send_predictions.py -->
+  <rule id="100110" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="event_type">^cloudguard_prediction$</field>
+    <description>CloudGuard : prediction ML</description>
+  </rule>
+
+  <rule id="100111" level="10">
+    <if_sid>100110</if_sid>
+    <field name="prediction">^suspicious$</field>
+    <description>CloudGuard ML : fenetre $(window_id) suspecte, score $(risk_score), modele $(model_name) $(model_version), $(timestamp)</description>
+    <group>cloudguard_ml,</group>
+  </rule>
+</group>
